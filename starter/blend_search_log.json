@@ -1,0 +1,20 @@
+{
+  "names": [
+    "af_nova",
+    "zm_yunxia",
+    "if_sara",
+    "hf_beta",
+    "bf_lily",
+    "hm_omega"
+  ],
+  "weights": [
+    0.875,
+    0.0,
+    0.0,
+    0.0,
+    0.125,
+    0.0
+  ],
+  "fit": 0.5987015901324706,
+  "holdout": 0.5961367338895798
+}

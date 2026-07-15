@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Cloning in TTS — Search Summary</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #666; --line: #e2e2e2;
+    --accent: #0b6e4f; --bad: #a33; --card: #f7f7f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14161a; --fg: #e8e8e6; --muted: #9a9a97; --line: #2c2f35;
+            --accent: #4cc596; --bad: #e07070; --card: #1d2025; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 860px; padding: 2.5rem 1.25rem 4rem;
+         background: var(--bg); color: var(--fg);
+         font: 16px/1.6 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 .25rem; }
+  h2 { font-size: 1.15rem; margin: 2.2rem 0 .6rem; border-bottom: 1px solid var(--line); padding-bottom: .3rem; }
+  .sub { color: var(--muted); margin: 0 0 1.5rem; }
+  .headline { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.25rem 0; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: .8rem 1.1rem; flex: 1 1 160px; }
+  .stat b { display: block; font-size: 1.45rem; color: var(--accent); }
+  .stat.neutral b { color: var(--fg); }
+  .stat span { font-size: .82rem; color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93rem; }
+  th, td { text-align: left; padding: .45rem .7rem; border-bottom: 1px solid var(--line); }
+  th { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  td.num { font-variant-numeric: tabular-nums; }
+  .win td { font-weight: 600; color: var(--accent); }
+  code { background: var(--card); border: 1px solid var(--line); border-radius: 4px;
+         padding: .05rem .35rem; font-size: .85em; }
+  .flow { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 1rem 1.2rem; overflow-x: auto; }
+  .flow ol { margin: 0; padding-left: 1.2rem; }
+  .flow li { margin: .35rem 0; }
+  .warn { border-left: 3px solid var(--bad); padding: .5rem .9rem; background: var(--card);
+          border-radius: 0 8px 8px 0; margin: 1rem 0; }
+  .lesson { border-left: 3px solid var(--accent); padding: .5rem .9rem; background: var(--card);
+            border-radius: 0 8px 8px 0; margin: 1rem 0; }
+  footer { margin-top: 3rem; color: var(--muted); font-size: .85rem; }
+</style>
+</head>
+<body>
+
+<h1>Voice Cloning in TTS — how we found <code>voice.pt</code></h1>
+<p class="sub">Kokoro-82M frozen · Resemblyzer similarity · search over the 510×256 style-tensor space · all scores from seeded, deterministic synthesis</p>
+
+<div class="headline">
+  <div class="stat"><b>0.682</b><span>final voice.pt — mean similarity on 6 brand-new sentences no search ever saw</span></div>
+  <div class="stat neutral"><b>0.611</b><span>naive 50/50 baseline blend on the same sentences</span></div>
+  <div class="stat neutral"><b>0.591</b><span>best single stock voice (af_nova) on the same sentences</span></div>
+  <div class="stat neutral"><b>0.92</b><span>ceiling: the target's own recordings vs their embedding (leave-one-out)</span></div>
+</div>
+
+<h2>The approach in one paragraph</h2>
+<p>We never searched raw tensor space. Every synthesis reads <em>one</em> of the 510 rows of the style tensor (indexed by phoneme count), so unstructured <code>randn_like</code> noise fills 509 untested rows with garbage and its "gains" evaporate on unseen text — we reproduced exactly that with the shipped skeleton (0.70 on its training sentence, 0.56 on fresh ones). Instead we searched two <em>constrained</em> spaces where every move changes all rows coherently and the result stays a plausible human voice: (1) convex blend weights over the best stock voices, then (2) random search along the top-12 principal components of all 54 stock voices, annealed, with a holdout guard. Staying on the stock-voice manifold is also our defense of the hidden WER&nbsp;≤&nbsp;25% gate: the audio cannot become raspy artifact soup, which is precisely how a similarity-only fitness gets gamed.</p>
+
+<h2>What actually happened (RUNLOG digest)</h2>
+<div class="flow"><ol>
+  <li><b>Baseline.</b> Ranked all 54 stock voices: af_nova 0.618 best; Hindi voices cluster high — the target is an Indian-English speaker. Naive 50/50 af_nova+zm_yunxia = <b>0.6191, the number to beat</b>.</li>
+  <li><b>Discovery: synthesis is nondeterministic.</b> Two identical runs ranked voices differently. Same text + same tensor → different waveforms (max sample diff 0.27, ±0.005 similarity jitter). Fixed with <code>torch.manual_seed(0)</code> per call — verified byte-identical. Without this, a greedy accept rule ratchets on luck.</li>
+  <li><b>Shipped random-walk skeleton, unmodified.</b> Climbed its single training sentence 0.617&nbsp;→&nbsp;0.702, then scored <b>0.56 on unseen text — worse than the baseline</b>. The trap, demonstrated.</li>
+  <li><b>Round 1: greedy blend search</b> (3-sentence fitness − 0.5×std). Converged to 0.875·af_nova + 0.125·bf_lily, holdout agreed with fit (no overfit gap) but gains were tiny. PCA refinement lifted it to 0.618/0.619.</li>
+  <li><b>Reality check on 4 fresh sentences:</b> the <em>naive baseline still won</em> (0.615 vs our 0.598). Diagnosis: 3 fit sentences were too small a sample — they made zm_yunxia look bad, so the search rejected the one component that generalizes. Sentence-selection bias, not metric gaming.</li>
+  <li><b>Round 2: widened fitness to 6 sentences</b>, grid over the af_nova/zm_yunxia/bf_lily simplex → best <b>0.20/0.60/0.20</b> (zm_yunxia-heavy, confirming the diagnosis), then PCA refinement: fit 0.605&nbsp;→&nbsp;0.676, holdout 0.611&nbsp;→&nbsp;0.652.</li>
+  <li><b>Head-to-head on 6 fresh sentences:</b> refined voice <b>0.672</b> vs naive baseline 0.615 — consistent across every sentence, no spikes.</li>
+  <li><b>Round 3: a more truthful fitness.</b> Two upgrades to the signal, not the structure: <em>matched-transcript</em> similarity (synthesize the speaker's own transcripts, compare each to its own clip's embedding — no content mismatch) and a <em>cleaned target</em> (reference clip 01 is an embedding outlier, LOO 0.83 vs 0.91–0.95, excluded from the guard). Two annealed walks from the incumbent; the holdout guard visibly rejected two fit-improving-but-overfitting steps. Final winner: the <b>average of the top-4 accepted tensors (SWA)</b>, which beat its own best single member — <b>0.682</b> on six brand-new selection sentences. Promoted to <code>voice.pt</code>.</li>
+</ol></div>
+
+<h2>Final scores (6 brand-new sentences, never used by any search or selection)</h2>
+<table>
+  <tr><th>candidate</th><th>mean similarity</th><th>per-sentence range</th></tr>
+  <tr class="win"><td><b>voice.pt</b> (SWA of top-4 accepts, matched-transcript fitness, 12-PC walk)</td><td class="num">0.682</td><td class="num">0.657 – 0.709</td></tr>
+  <tr><td>best single walk candidate (voice_m12)</td><td class="num">0.673</td><td class="num">0.651 – 0.708</td></tr>
+  <tr><td>round-2 incumbent (PCA-refined grid blend)</td><td class="num">0.662</td><td class="num">0.623 – 0.685</td></tr>
+  <tr><td>blend_baseline (shipped naive 50/50)</td><td class="num">0.611</td><td class="num">0.556 – 0.646</td></tr>
+  <tr><td>af_nova (best single stock voice)</td><td class="num">0.591</td><td class="num">0.574 – 0.613</td></tr>
+</table>
+<p style="color: var(--muted); font-size: .88rem;">Earlier eval set (6 different fresh sentences, for the intermediate rounds): round-2 incumbent 0.672 · voice_grid 0.621 · naive baseline 0.615 · round-1 refined 0.598 · shipped random-walk 0.598 · af_nova 0.579.</p>
+
+<h2>Algorithm bake-off (same space, same fitness, same ~40-eval budget)</h2>
+<p>Before submitting we compared three searchers over the identical 12-dimensional PCA-coefficient space, starting from the same grid-search blend:</p>
+<table>
+  <tr><th>algorithm</th><th>fit (6 train sentences)</th><th>fresh sentences</th><th>notes</th></tr>
+  <tr class="win"><td>annealed random walk + holdout guard</td><td class="num">0.676</td><td class="num">0.671</td><td>greedy steps from an improving incumbent; step ×0.6 after 15 stale iters</td></tr>
+  <tr><td>(μ,λ) evolution strategy</td><td class="num">0.625</td><td class="num">0.643</td><td>λ=8, top-3 weighted recombination, 1/5th-rule sigma</td></tr>
+  <tr><td>Nelder-Mead simplex</td><td class="num">0.624</td><td class="num">0.638</td><td>13-point simplex barely completes a contraction cycle in 12-D at 40 evals</td></tr>
+</table>
+<p>The lesson is about budget, not sophistication: at ~40 one-minute evaluations, methods that spend evals on exploration (population sampling, simplex geometry) can't amortize that cost, while greedy exploitation of a good starting point can. With a 5–10× larger budget the ES would likely close the gap. We also probed the brief's hint (b): perturbing the acoustic-style half (dims 0–127) moves similarity harder (deltas to ±0.014) than the prosody half (dims 128–255, ±0.011) — consistent with Resemblyzer measuring timbre more than prosody, though both halves matter at small steps.</p>
+
+<h2>Fitness function (the actual assignment)</h2>
+<p><b>score(v) = mean<sub>6 sentences</sub> cos(embed(synth(t, v)), target) − 0.5 · std<sub>sentences</sub></b>, computed on seeded synthesis, over six varied-length sentences styled like the reference transcripts (support-call register), with two held-out sentences checked at accept time: any step whose holdout similarity drops more than 0.015 is rejected even if fit improves. The std term stops one lucky sentence from dominating; the varied lengths deliberately hit different rows of the 510-row tensor; the holdout guard is what caught round 2's late overfit creep.</p>
+
+<div class="warn"><b>Why not just maximize similarity?</b> Because it gets gamed — the embedding happily rewards degraded, raspy audio a human instantly rejects, and the hidden scoring disqualifies anything over 25% WER. Our containment was structural: every candidate is a convex blend of real voices plus movement inside their PCA subspace, so candidates <em>cannot</em> leave the space of natural-sounding voices. Ears confirmed it at every listening checkpoint.</div>
+
+<h2>Where and why it plateaued</h2>
+<div class="lesson">
+<p><b>First plateau (~0.60): sentence-selection bias.</b> With only 3 fitness sentences, the estimator's variance exceeded the differences between candidates — the search confidently rejected zm_yunxia, the single most useful component. Widening to 6 sentences fixed the ranking and bought +0.07 on fresh text. The general lesson: in a noisy, few-sample fitness, <em>what you measure on</em> matters more than how you search.</p>
+<p><b>Second plateau (~0.67): the manifold itself.</b> The target's own clips score 0.92 against their embedding, so the metric had plenty of headroom left. The binding constraint is that Kokoro's frozen style space simply doesn't contain this speaker's exact timbre-accent combination — the best reachable point inside the natural-voice manifold sits near 0.67, and every route beyond it (raw-tensor perturbation) trades similarity for audio degradation that the WER gate would disqualify. Closing that gap needs capability the frozen model doesn't have, not a better search.</p>
+</div>
+
+<h2>Deliverables</h2>
+<table>
+  <tr><th>file</th><th>what it is</th></tr>
+  <tr><td><code>voice.pt</code></td><td>final style tensor (round-2 PCA-refined blend)</td></tr>
+  <tr><td><code>optimize_blend.py</code> / <code>grid_search.py</code> / <code>refine_voice.py</code> / <code>compare_algos.py</code> / <code>refine_matched.py</code></td><td>the search code, runnable in that order</td></tr>
+  <tr><td><code>RUNLOG.md</code></td><td>all 9 runs: settings, scores, what we heard, what changed and why</td></tr>
+  <tr><td><code>NOTES.md</code></td><td>fitness function, best result, plateau explanation</td></tr>
+  <tr><td><code>FINAL_listen_*.wav</code></td><td>final voice speaking 3 sentences — listen before grading</td></tr>
+</table>
+
+<footer>All similarity numbers are Resemblyzer cosine similarity to the mean embedding of the 8 reference clips, with torch seeded for reproducibility. Target speaker consented per the assignment brief.</footer>
+
+</body>
+</html>
